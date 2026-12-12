@@ -1,6 +1,6 @@
-// Komar-1 — original battle.training Armor controller.
-// Combined-arms squad: MBT front, missile carrier behind it, scout caps a flank,
-// drone spots from altitude. BFS distance fields in hello() route hulls around
+// Komar-1 v2 — original battle.training Armor controller.
+// Triple-MBT squad holding a 17-tile combat band, focus-firing one called
+// target on the heaviest objective. BFS distance fields in hello() route hulls around
 // impassable terrain (buildings included, via rules.terrainSpeed), contact
 // memory with velocity estimates leads direct fire, and the whole squad
 // focus-fires one called target while keeping its preferred range band.
@@ -104,7 +104,7 @@ function laneClear(u, tx, ty, friends) {
 
 globalThis.controller = {
   draft(h) {
-    const pick = ["mbt", "mbt", "scout", "drone"];
+    const pick = ["mbt", "mbt", "mbt"];
     const d = h.draft;
     if (!d) return undefined;
     const cost = pick.reduce((c, k) => c + (d.costs[k] ?? 99), 0);
@@ -195,7 +195,7 @@ globalThis.controller = {
         }
       } else if (myTarget && tDist < Math.max(gun.maxRange * 0.95, 12 * FP)) {
         // combat range-keeping
-        const want = u.kind === "missile" ? 30 * FP : u.kind === "scout" ? 15 * FP : 19 * FP;
+        const want = u.kind === "missile" ? 30 * FP : u.kind === "scout" ? 15 * FP : 17 * FP;
         const lowHp = u.hp < u.maxHp * 0.3;
         if (lowHp && u.kind !== "mbt") goal = spawn;
         else if (tDist < want * 0.72) goal = [u.x + (u.x - myTarget.x), u.y + (u.y - myTarget.y)]; // back off

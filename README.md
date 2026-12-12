@@ -3,47 +3,47 @@
 **Bot:** [komar-1 on battle.training](https://battle.training/bots/komar-1)
 
 An original Armor controller for [battle.training](https://battle.training), written from
-scratch for Season 3 ("Combined Arms", rules `s3.0.1`).
+scratch for Season 3 ("Combined Arms", rules `s3.0.1`). The active version is **v2**.
 
-## Squad and tactics
+## Squad and tactics (v2)
 
-Draft: **2× MBT, scout, drone** (12 points).
+Draft: **3× MBT** (12 points).
 
-- **MBTs** advance on the heaviest objective and hold a ~19-tile combat band, halting to
-  fire (moving dispersion is real in Season 3) and facing front armor at the called target.
-- **Scout** caps a flank objective, strafes while shooting, and prioritizes enemy drones
-  (its gun is anti-air; the MBTs' is not, so they ignore drones entirely).
-- **Drone** spots ahead of the squad from ~25 tiles out, feeding contacts to everyone.
+- The three MBTs advance together on the heaviest objective and hold a ~17-tile
+  combat band, halting to fire (moving dispersion is real in Season 3) and facing
+  front armor at the called target.
+- The whole squad focus-fires one called target (wounded first, then threat, then
+  distance), checks friendly-fire lanes before shooting, and keeps separation so
+  hulls don't deadlock each other.
+- BFS distance fields per objective are precomputed in `hello()`, reading
+  passability from `rules.terrainSpeed` so buildings (terrain class 8) are routed
+  around, with an escape routine for a hull that ends up on impassable ground.
+- Contact memory with per-enemy velocity estimates leads direct fire by shell
+  flight time; incoming artillery is dodged.
 
-Shared systems:
-
-- BFS distance fields per objective are precomputed in `hello()`, reading passability from
-  `rules.terrainSpeed` so buildings (terrain class 8) are routed around, with an escape
-  routine for a hull that ends up on impassable ground.
-- Contact memory with per-enemy velocity estimates leads direct fire by shell flight time.
-- The squad focus-fires one called target (wounded first, then threat, then distance),
-  checks friendly-fire lanes before shooting, dodges incoming artillery, and keeps
-  separation so hulls don't deadlock each other.
+v1 fielded 2× MBT + scout + drone and struggled most against the hunter style.
+Several legal drafts and range bands were tested locally; triple-MBT at a 17-tile
+band was the clear winner.
 
 ## Local test results
 
 Tested with the official harness (`arena-sim.mjs` + `local-test.mjs`, Season 3 rules,
-20 seeds, both sides, 160 games):
+same opponents and seeds for both versions, 320 games):
 
-| Opponent | W–L |
-|---|---|
-| brawler | 29–11 (72.5%) |
-| holder | 31–9 (77.5%) |
-| hunter | 22–18 (55%) |
-| random | 37–3 (92.5%) |
-| **Total** | **119–41 (74.4%)** |
+| Opponent | v1 | v2 |
+|---|---|---|
+| brawler | 61–19 | **75–5** |
+| holder | 65–15 | **77–3** |
+| hunter | 45–35 | **75–5** |
+| random | 75–5 | 74–6 |
+| **Total** | **246–74 (76.9%)** | **301–19 (94.1%)** |
 
 Reproduce:
 
 ```sh
 curl -O https://api.battle.training/sdk/arena-sim.mjs
 curl -O https://api.battle.training/sdk/local-test.mjs
-node local-test.mjs komar-1.js --seeds 20 --vs brawler,holder,hunter,random
+node local-test.mjs komar-1.js --seeds 40 --vs brawler,holder,hunter,random
 ```
 
 ## Disclosure
