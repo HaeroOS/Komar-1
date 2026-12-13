@@ -1,22 +1,37 @@
-// Komar-1 v3 candidate — original battle.training Armor controller.
+// Komar-1 v4 candidate — original battle.training Armor controller.
 // Triple-MBT squad (composition re-tested: every alternative draft scored
-// worse locally). Armor/damage are fixed by the arena, so durability and
-// attack power come from tactics:
-//  - Focus fire: one called target for the whole squad, chosen weakest-first
-//    (lowest remaining HP fraction dominates the call, then threat, then
-//    distance), so all three guns finish the weakest reachable tank together
-//    instead of spreading damage. Absolute-HP targeting was tested and lost
-//    more games (hulls chased small units and ignored enemy tanks).
-//  - Spread: hulls that bunch within 4.5 tiles sidestep sideways while
-//    reloading, so concentrated fire/splash cannot punish the whole squad,
-//    without breaking the shared target.
-//  - Durability: wounded hulls fall back to a longer firing band (19-21
-//    tiles, still in range) behind healthy hulls at 17, front armor facing
-//    the target while holding, BFS routing around impassable terrain,
-//    contact memory with velocity estimates leading direct fire.
+// worse locally; scout/APC guns barely scratch MBT armor). Armor/damage are
+// fixed by the arena (MBT 45 dmg vs armor 20/10/4 front/side/rear), so kill
+// speed comes from tactics:
+//  - Focus fire, weakest first: one called target for the whole squad,
+//    lowest remaining HP fraction dominates, then threat, then distance.
+//    The call is sticky: once called, the squad stays on that hull until it
+//    dies or vanishes, so damage is never spread across two enemies.
+//  - Spread crossfire: each MBT owns an angular slot around the target
+//    (centre and +/-SLOT radians, ~54 degrees), approached already spread
+//    out and re-taken while reloading. Whichever hull the target faces,
+//    the other two shoot its side armor (35 dmg instead of 25), and no
+//    single enemy volley/splash can punish the whole squad. Hulls halt
+//    before their gun is ready: a moving hull's shot disperses +-3.5
+//    degrees, a halted hull shoots straight.
+//  - Volley sync (VOLLEY ticks): a ready gun may hold briefly for squad
+//    mates about to reload so the weakest target takes the whole volley at
+//    once and dies before it can answer; never holds when one shot kills.
+//  - Durability: wounded hulls fight from a longer band (17-19 tiles)
+//    behind healthy hulls, front armor facing the target while holding,
+//    BFS routing around impassable terrain, contact memory with velocity
+//    estimates leading direct fire.
 const FP = 65536, FULL = 4096;
+const SLOT = 0.95;
+const RANGE = 15;
+const VOLLEY = 0;
+const THREAT_W = 6;
+const STICKY = 12;
+const SETTLE = 18;
+const DEADBAND = 2.2;
 let R, M, side, fields = [], objectives0 = [], spawn = [0, 0], foeSpawn = [0, 0];
 let memory = new Map(), stuckUntil = {}, lastSay = -99, friendsNow = [], lockId = 0;
+let primaryId = 0, readySince = {};
 
 const dist = (ax, ay, bx, by) => Math.hypot(bx - ax, by - ay);
 const angleTo = (ax, ay, bx, by) => Math.round(Math.atan2(by - ay, bx - ax) / (2 * Math.PI) * FULL) & (FULL - 1);
@@ -122,6 +137,7 @@ globalThis.controller = {
   },
   hello(h) {
     R = h.rules; M = h.map; side = h.side; memory = new Map(); stuckUntil = {}; lockId = 0;
+    primaryId = 0; readySince = {};
     objectives0 = h.objectives || [];
     spawn = [h.map.spawns[side][0] * FP, h.map.spawns[side][1] * FP];
     foeSpawn = [h.map.spawns[1 - side][0] * FP, h.map.spawns[1 - side][1] * FP];
@@ -151,9 +167,28 @@ globalThis.controller = {
     const threat = { missile: 5, artillery: 5, mbt: 4, apc: 3, engineer: 2, scout: 2, drone: 1 };
     let primary = null, pScore = -Infinity;
     for (const c of fresh) {
-      const s = (1 - c.hpFrac / FP) * 60 + (threat[c.kind] || 2) * 6 - dist(cx, cy, c.x, c.y) / FP * 0.7;
+      const s = (1 - c.hpFrac / FP) * 60 + (threat[c.kind] || 2) * THREAT_W - dist(cx, cy, c.x, c.y) / FP * 0.7
+        + (c.id === primaryId ? STICKY : 0); // sticky call: finish the weakest, never split damage
       if (s > pScore) { pScore = s; primary = c; }
     }
+    primaryId = primary ? primary.id : 0;
+    // crossfire slots: stable angular offsets per alive MBT, around the target
+    const mbts = alive.filter(u => u.kind === "mbt").sort((a, b) => a.id - b.id);
+    const slotOff = {};
+    mbts.forEach((u, i) => {
+      slotOff[u.id] = mbts.length === 3 ? [-SLOT, 0, SLOT][i] : mbts.length === 2 ? [-SLOT * 0.7, SLOT * 0.7][i] : 0;
+    });
+    const slotPoint = (u, want) => {
+      if (!primary) return null;
+      const base = Math.atan2(cy - primary.y, cx - primary.x);
+      let off = slotOff[u.id] || 0;
+      for (let k = 0; k < 5; k++) {
+        const px = primary.x + Math.cos(base + off) * want, py = primary.y + Math.sin(base + off) * want;
+        if (passableTile(Math.floor(px / FP), Math.floor(py / FP))) return [px, py];
+        off *= 0.55; // slot in a building/water: fold toward the centre slot
+      }
+      return null;
+    };
     const centreOpen = !R.centreOpensAt || tick >= R.centreOpensAt;
     // objective indices sorted by weight desc
     const objIdx = objectives0.map((_, i) => i).sort((a, b) => objectives0[b].weight - objectives0[a].weight);
@@ -204,11 +239,19 @@ globalThis.controller = {
           goal = [anchor[0] + Math.cos(a / FULL * 2 * Math.PI) * 25 * FP, anchor[1] + Math.sin(a / FULL * 2 * Math.PI) * 25 * FP];
         }
       } else if (myTarget && tDist < Math.max(gun.maxRange * 0.95, 12 * FP)) {
-        // combat range-keeping
+        // combat: take the crossfire slot, halt before the gun is ready
         const hpF = u.hp / Math.max(1, u.maxHp); // wounded hulls fight from further back
-        const want = u.kind === "missile" ? 30 * FP : u.kind === "scout" ? 15 * FP : (hpF < 0.25 ? 21 : hpF < 0.45 ? 19 : 17) * FP;
+        const want = u.kind === "missile" ? 30 * FP : u.kind === "scout" ? 15 * FP : (hpF < 0.25 ? RANGE + 4 : hpF < 0.45 ? RANGE + 2 : RANGE) * FP;
         const lowHp = u.hp < u.maxHp * 0.3;
+        const slot = u.kind === "mbt" && primary && myTarget.id === primary.id ? slotPoint(u, want) : null;
         if (lowHp && u.kind !== "mbt") goal = spawn;
+        else if (slot) {
+          const sd = dist(u.x, u.y, slot[0], slot[1]);
+          // reposition only while reloading (or badly out of place); settle
+          // halted before firing so the shot has no move dispersion
+          if (sd > DEADBAND * FP && (u.reload > SETTLE || sd > 7 * FP)) goal = slot;
+          else if (tDist < want * 0.62) goal = slot; // too close: fall back to the slot ring
+        }
         else if (tDist < want * 0.72) goal = [u.x + (u.x - myTarget.x), u.y + (u.y - myTarget.y)]; // back off
         else if (tDist > want * 1.12) goal = [myTarget.x, myTarget.y];
         else if (u.kind === "scout") { // strafe while shooting
@@ -216,11 +259,6 @@ globalThis.controller = {
           goal = [myTarget.x + Math.cos(a / FULL * 2 * Math.PI) * want, myTarget.y + Math.sin(a / FULL * 2 * Math.PI) * want];
           speed = Math.round(FP * 0.7);
         }
-        else if (u.kind === "mbt" && u.reload > 25 && alive.some(f => f.id !== u.id && dist(u.x, u.y, f.x, f.y) < 4.5 * FP)) {
-          const a = angleTo(myTarget.x, myTarget.y, u.x, u.y) + ((u.id % 2) ? 512 : -512);
-          goal = [u.x + Math.cos(a / FULL * 2 * Math.PI) * 5 * FP, u.y + Math.sin(a / FULL * 2 * Math.PI) * 5 * FP];
-        }
-        else if (u.kind === "mbt" && u.reload > 15) { goalField = nearestObj(u, false); if (goalField >= 0) { const ob = objectives0[goalField]; if (dist(u.x,u.y,ob.x,ob.y) > ob.radius*0.55) goal = fieldGoal(fields[goalField], u) || [ob.x, ob.y]; } }
         // mbt/missile in band: hold still (accuracy, armor facing below)
       } else if (u.kind === "missile") {
         const mbt = alive.find(a => a.kind === "mbt");
@@ -252,7 +290,18 @@ globalThis.controller = {
         const ax = Math.round(myTarget.x + myTarget.vx * flight), ay = Math.round(myTarget.y + myTarget.vy * flight);
         order.aimAt = [ax, ay];
         const aimed = Math.abs(angDiff(u.turret, angleTo(u.x, u.y, ax, ay))) <= Math.max(40, gun.aimTolerance * 0.6);
-        if (u.reload === 0 && u.ammo !== 0 && aimed && tDist <= gun.maxRange * 0.98 && laneClear(u, ax, ay, o.units)) order.fire = [ax, ay];
+        if (u.reload === 0 && u.ammo !== 0 && aimed && tDist <= gun.maxRange * 0.98 && laneClear(u, ax, ay, o.units)) {
+          // volley sync: hold briefly for squad mates about to reload so the
+          // weakest target takes one combined volley; never hold a kill shot
+          let hold = false;
+          if (VOLLEY > 0 && u.kind === "mbt" && primary && myTarget.id === primary.id) {
+            if (readySince[u.id] === undefined) readySince[u.id] = tick;
+            const hpEst = myTarget.hpFrac / FP * (R.units[myTarget.kind]?.hp || 100);
+            const mateSoon = mbts.some(f => f.id !== u.id && f.reload > 0 && f.reload <= VOLLEY);
+            hold = mateSoon && hpEst > 32 && tick - readySince[u.id] < VOLLEY;
+          }
+          if (!hold) { order.fire = [ax, ay]; delete readySince[u.id]; }
+        } else if (u.reload > 0) delete readySince[u.id];
       } else if (myTarget && gun.mode === "lock") {
         order.target = myTarget.id;
         const locked = (u.lockTicks || 0) >= (gun.lockTicks || 40);
