@@ -3,40 +3,48 @@
 **Bot:** [komar-1 on battle.training](https://battle.training/bots/komar-1)
 
 An original Armor controller for [battle.training](https://battle.training), written from
-scratch for Season 3 ("Combined Arms", rules `s3.0.1`). The active version is **v2**.
+scratch for Season 3 ("Combined Arms", rules `s3.0.1`). The active version is **v3**.
 
-## Squad and tactics (v2)
+## Squad and tactics (v3)
 
-Draft: **3× MBT** (12 points).
+Draft: **3× MBT** (12 points). Armor and damage are fixed by the arena, so
+durability and attack power come from tactics:
 
-- The three MBTs advance together on the heaviest objective and hold a ~17-tile
-  combat band, halting to fire (moving dispersion is real in Season 3) and facing
-  front armor at the called target.
-- The whole squad focus-fires one called target (wounded first, then threat, then
-  distance), checks friendly-fire lanes before shooting, and keeps separation so
-  hulls don't deadlock each other.
+- **Focus fire on the weakest tank**: one called target for the whole squad,
+  chosen weakest-first (lowest remaining HP fraction dominates the call, then
+  threat, then distance), so all three guns finish the weakest reachable tank
+  together instead of spreading damage. Absolute-HP targeting was tested and
+  lost more games (hulls chased small units and ignored enemy tanks).
+- **Spread when bunched**: hulls within 4.5 tiles of each other sidestep
+  sideways while reloading, so concentrated fire and splash cannot punish the
+  whole squad, without breaking the shared target.
+- **Durability**: wounded hulls fall back to a longer firing band (19–21
+  tiles, still in range) behind healthy hulls holding at ~17 tiles, front
+  armor facing the target while holding to fire.
 - BFS distance fields per objective are precomputed in `hello()`, reading
-  passability from `rules.terrainSpeed` so buildings (terrain class 8) are routed
-  around, with an escape routine for a hull that ends up on impassable ground.
-- Contact memory with per-enemy velocity estimates leads direct fire by shell
-  flight time; incoming artillery is dodged.
+  passability from `rules.terrainSpeed` so buildings (terrain class 8) are
+  routed around, with an escape routine for a hull that ends up on impassable
+  ground. Contact memory with per-enemy velocity estimates leads direct fire
+  by shell flight time; incoming artillery is dodged.
 
-v1 fielded 2× MBT + scout + drone and struggled most against the hunter style.
-Several legal drafts and range bands were tested locally; triple-MBT at a 17-tile
-band was the clear winner.
+v1 fielded 2× MBT + scout + drone; v2 moved to triple-MBT at a 17-tile band.
+For v3 every alternative draft was re-tested and scored worse locally
+(2× MBT + APC 79.4%, 2× MBT + missile 89.4%, 2× MBT + artillery 73.8%).
 
 ## Local test results
 
-Tested with the official harness (`arena-sim.mjs` + `local-test.mjs`, Season 3 rules,
-same opponents and seeds for both versions, 320 games):
+Tested with the official harness (`arena-sim.mjs` + `local-test.mjs`, Season 3
+rules, same opponents and seeds, 320 games):
 
-| Opponent | v1 | v2 |
+| Opponent | v2 | v3 |
 |---|---|---|
-| brawler | 61–19 | **75–5** |
-| holder | 65–15 | **77–3** |
-| hunter | 45–35 | **75–5** |
-| random | 75–5 | 74–6 |
-| **Total** | **246–74 (76.9%)** | **301–19 (94.1%)** |
+| brawler | 75–5 | **76–4** |
+| holder | 77–3 | **79–1** |
+| hunter | **75–5** | 73–7 |
+| random | 74–6 | **78–2** |
+| **Total** | **301–19 (94.1%)** | **306–14 (95.6%)** |
+
+Damage taken per game also fell from 249 (v2) to 239 (v3).
 
 Reproduce:
 

@@ -1,9 +1,19 @@
-// Komar-1 v2 — original battle.training Armor controller.
-// Triple-MBT squad holding a 17-tile combat band, focus-firing one called
-// target on the heaviest objective. BFS distance fields in hello() route hulls around
-// impassable terrain (buildings included, via rules.terrainSpeed), contact
-// memory with velocity estimates leads direct fire, and the whole squad
-// focus-fires one called target while keeping its preferred range band.
+// Komar-1 v3 candidate — original battle.training Armor controller.
+// Triple-MBT squad (composition re-tested: every alternative draft scored
+// worse locally). Armor/damage are fixed by the arena, so durability and
+// attack power come from tactics:
+//  - Focus fire: one called target for the whole squad, chosen weakest-first
+//    (lowest remaining HP fraction dominates the call, then threat, then
+//    distance), so all three guns finish the weakest reachable tank together
+//    instead of spreading damage. Absolute-HP targeting was tested and lost
+//    more games (hulls chased small units and ignored enemy tanks).
+//  - Spread: hulls that bunch within 4.5 tiles sidestep sideways while
+//    reloading, so concentrated fire/splash cannot punish the whole squad,
+//    without breaking the shared target.
+//  - Durability: wounded hulls fall back to a longer firing band (19-21
+//    tiles, still in range) behind healthy hulls at 17, front armor facing
+//    the target while holding, BFS routing around impassable terrain,
+//    contact memory with velocity estimates leading direct fire.
 const FP = 65536, FULL = 4096;
 let R, M, side, fields = [], objectives0 = [], spawn = [0, 0], foeSpawn = [0, 0];
 let memory = new Map(), stuckUntil = {}, lastSay = -99, friendsNow = [], lockId = 0;
@@ -195,7 +205,8 @@ globalThis.controller = {
         }
       } else if (myTarget && tDist < Math.max(gun.maxRange * 0.95, 12 * FP)) {
         // combat range-keeping
-        const want = u.kind === "missile" ? 30 * FP : u.kind === "scout" ? 15 * FP : 17 * FP;
+        const hpF = u.hp / Math.max(1, u.maxHp); // wounded hulls fight from further back
+        const want = u.kind === "missile" ? 30 * FP : u.kind === "scout" ? 15 * FP : (hpF < 0.25 ? 21 : hpF < 0.45 ? 19 : 17) * FP;
         const lowHp = u.hp < u.maxHp * 0.3;
         if (lowHp && u.kind !== "mbt") goal = spawn;
         else if (tDist < want * 0.72) goal = [u.x + (u.x - myTarget.x), u.y + (u.y - myTarget.y)]; // back off
@@ -204,6 +215,10 @@ globalThis.controller = {
           const a = angleTo(myTarget.x, myTarget.y, u.x, u.y) + ((tick >> 6) % 2 ? 512 : -512);
           goal = [myTarget.x + Math.cos(a / FULL * 2 * Math.PI) * want, myTarget.y + Math.sin(a / FULL * 2 * Math.PI) * want];
           speed = Math.round(FP * 0.7);
+        }
+        else if (u.kind === "mbt" && u.reload > 25 && alive.some(f => f.id !== u.id && dist(u.x, u.y, f.x, f.y) < 4.5 * FP)) {
+          const a = angleTo(myTarget.x, myTarget.y, u.x, u.y) + ((u.id % 2) ? 512 : -512);
+          goal = [u.x + Math.cos(a / FULL * 2 * Math.PI) * 5 * FP, u.y + Math.sin(a / FULL * 2 * Math.PI) * 5 * FP];
         }
         else if (u.kind === "mbt" && u.reload > 15) { goalField = nearestObj(u, false); if (goalField >= 0) { const ob = objectives0[goalField]; if (dist(u.x,u.y,ob.x,ob.y) > ob.radius*0.55) goal = fieldGoal(fields[goalField], u) || [ob.x, ob.y]; } }
         // mbt/missile in band: hold still (accuracy, armor facing below)
